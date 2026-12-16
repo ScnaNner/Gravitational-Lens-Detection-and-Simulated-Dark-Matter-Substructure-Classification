@@ -150,4 +150,31 @@ Once real datasets are placed in `data/bologna_kids/` and `data/deeplense/`, omi
 Outputs are saved to:
 - `outputs/summary_comparison.csv`
 - `outputs/summary_comparison.md`
-- `outputs/plots/` (overlaid ROC/PR curves, multi-model confusion matrix grids, Stage 2 cGAN F1 bar chart, and cGAN FID curve)
+- `outputs/error_analysis_real.json`
+- `outputs/plots/` (overlaid ROC/PR curves, multi-model confusion matrix grids, Stage 2 cGAN F1 bar chart, cGAN FID curve, and visual failure-case grids)
+
+### Error & Failure-Case Analysis
+Export per-class precision/recall/F1 breakdowns and visual grids of the highest-confidence misclassified test samples:
+
+```bash
+.venv/bin/python scripts/export_failure_cases.py --data-mode real
+```
+
+---
+
+## References & Reused Resources
+
+### External Datasets & Astronomical Catalogs
+- **Stage 1 (Observational 3-Band Strong Lens Detection):**
+  - Confirmed equatorial strong-lens candidates from the KiDS DR4 Strong Lens Candidate Catalog (Grespan et al., 2025/2026; [margres/kids-dr4-ugri-cutouts](https://github.com/margres/kids-dr4-ugri-cutouts)) and the public Strong Gravitational Lens Catalog [lenscat](https://github.com/lenscat/lenscat), paired with brightness- and color-matched equatorial luminous red galaxies from **SDSS DR18**.
+  - 3-band ($g, r, i$, `101×101`, `0.20"/pixel`) FITS cutouts retrieved via the public **DESI Legacy Imaging Surveys DR10** cutout service (Dey et al., 2019, *AJ*, 157, 168; [legacysurvey.org](https://www.legacysurvey.org/)), matching the multi-band ground-based FITS schema of the Bologna Strong Gravitational Lens Finding Challenge (Metcalf et al., 2019, *A&A*, 625, A119).
+- **Stage 2 (Simulated Dark Matter Substructure Classification):**
+  - **CERN ML4SCI DeepLense** 3-class simulated strong-lensing benchmark (`no_sub`, `subhalo`, `vortex`; Alexander et al., 2020, *ApJ*, 893, 15; [ML4SCI/DeepLense](https://github.com/ML4SCI/DeepLense); hosted archive `nelm/gsoc-2026-deeplense-dataset` on Hugging Face). All Stage 2 dark matter classes are physics-simulated strong-lensing images rather than direct observational dark matter detections.
+
+### Architectures, Losses & Reused Software Libraries
+- **ResNet-18:** He, K., Zhang, X., Ren, S., & Sun, J. (2016). *Deep Residual Learning for Image Recognition.* CVPR. (Pretrained ImageNet weights via `torchvision.models.ResNet18_Weights.DEFAULT`.)
+- **DenseNet-121:** Huang, G., Liu, Z., van der Maaten, L., & Weinberger, K. Q. (2017). *Densely Connected Convolutional Networks.* CVPR. (Pretrained ImageNet weights via `torchvision.models.DenseNet121_Weights.DEFAULT`.)
+- **Focal Loss:** Lin, T.-Y., Goyal, P., Girshick, R., He, K., & Dollár, P. (2017). *Focal Loss for Dense Object Detection.* ICCV.
+- **Spectral Normalization (cGAN Discriminator):** Miyato, T., Kataoka, T., Koyama, M., & Yoshida, Y. (2018). *Spectral Normalization for Generative Adversarial Networks.* ICLR.
+- **Core Open-Source Libraries:** PyTorch & `torchvision`, `astropy` (FITS I/O), `scikit-learn` (stratified splitting, PCA, SVM, Random Forest, metrics), `scikit-image` (HOG descriptors), `scipy` (Fréchet Distance matrix square root), `numpy`, `pandas`, `matplotlib`, `seaborn`, and `pytest`.
+
