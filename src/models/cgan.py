@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import torch
+import torch.nn as nn
+from torch.nn.utils import spectral_norm
+
+
+def init_dcgan_weights(module: nn.Module) -> None:
+    classname = module.__class__.__name__
+    if classname.find("Conv") != -1 and hasattr(module, "weight") and module.weight is not None:
+        nn.init.normal_(module.weight.data, 0.0, 0.02)
+        if getattr(module, "bias", None) is not None:
+            nn.init.constant_(module.bias.data, 0.0)
+    elif classname.find("BatchNorm") != -1:
+        nn.init.normal_(module.weight.data, 1.0, 0.02)
+        nn.init.constant_(module.bias.data, 0.0)
+
+
+class ConditionalGenerator(nn.Module):
+    """Maps (z, class_label) to (1, 64, 64) in [-1, 1]."""
+
+    def __init__(
+        self,
+        z_dim: int = 100,
+        num_classes: int = 3,
+        embed_dim: int = 32,
+        base_channels: int = 32,
+        out_channels: int = 1,
+    ) -> None:
+        super().__init__()
+        self.z_dim = int(z_dim)
+        self.num_classes = int(num_classes)
+        self.embed_dim = int(embed_dim)
+        self.base_channels = int(base_channels)
+
+        self.label_emb = nn.Embedding(self.num_classes, self.embed_dim)
+        in_dim = self.z_dim + self.embed_dim
+        ch = self.base_channels
+
+        self.net = nn.Sequential(
+            # 1x1 -> 4x4
+            nn.ConvTranspose2d(in_dim, ch * 8, kernel_size=4, stride=1, padding=0, bias=False),
+            nn.BatchNorm2d(ch * 8),
+            nn.ReLU(inplace=True),
+            # 4x4 -> 8x8
+            nn.ConvTranspose2d(ch * 8, ch * 4, kernel_size=4, stride=2, padding=1, bias=False),
+            nn.BatchNorm2d(ch * 4),
+            nn.ReLU(inplace=True),
+            # 8x8 -> 16x16
+            nn.ConvTranspose2d(ch * 4, ch * 2, kernel_size=4, stride=2, padding=1, bias=False),
+            nn.BatchNorm2d(ch * 2),
+            nn.ReLU(inplace=True),
+            # 16x16 -> 32x32
+            nn.ConvTranspose2d(ch * 2, ch, kernel_size=4, stride=2, padding=1, bias=False),
+            nn.BatchNorm2d(ch),
+            nn.ReLU(inplace=True),
+            # 32x32 -> 64x64
+            nn.ConvTranspose2d(ch, out_channels, kernel_size=4, stride=2, padding=1, bias=True),
+            nn.Tanh(),
+        )
+        self.apply(init_dcgan_weights)
+
+    def forward(self, z: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        emb = self.label_emb(labels.long())
+        x = torch.cat([z, emb], dim=1).unsqueeze(-1).unsqueeze(-1)
+        return self.net(x)
+
+
+class ConditionalDiscriminator(nn.Module):
+    """Spectral-norm discriminator conditioned on class label."""
+
+    def __init__(
+        self,
+        num_classes: int = 3,
+        image_size: int = 64,
+        in_channels: int = 1,
+        base_channels: int = 32,
+        embed_dim: int = 32,
+    ) -> None:
+        super().__init__()
+        self.num_classes = int(num_classes)
+        self.image_size = int(image_size)
+        ch = int(base_channels)
+
+        self.label_emb = nn.Embedding(self.num_classes, embed_dim)
+        self.label_proj = nn.Linear(embed_dim, self.image_size * self.image_size)
+
+        self.net = nn.Sequential(
+            # 64 -> 32 -> 16 -> 8 -> 4 -> 1
+            spectral_norm(nn.Conv2d(in_channels + 1, ch, kernel_size=4, stride=2, padding=1)),
+            nn.LeakyReLU(0.2, inplace=True),
+            spectral_norm(nn.Conv2d(ch, ch * 2, kernel_size=4, stride=2, padding=1)),
+            nn.LeakyReLU(0.2, inplace=True),
+            spectral_norm(nn.Conv2d(ch * 2, ch * 4, kernel_size=4, stride=2, padding=1)),
+            nn.LeakyReLU(0.2, inplace=True),
+            spectral_norm(nn.Conv2d(ch * 4, ch * 8, kernel_size=4, stride=2, padding=1)),
+            nn.LeakyReLU(0.2, inplace=True),
+            spectral_norm(nn.Conv2d(ch * 8, 1, kernel_size=4, stride=1, padding=0)),
+        )
+        self.apply(init_dcgan_weights)
+
+    def forward(self, images: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
+        b, _, h, w = images.shape
+        cond_map = self.label_proj(self.label_emb(labels.long())).view(b, 1, h, w)
+        x = torch.cat([images, cond_map], dim=1)
+        logits = self.net(x)
+        return logits.view(b)

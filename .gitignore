@@ -1,0 +1,41 @@
+# Python & virtualenvs
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Data, splits & generated outputs
+data/
+outputs/
+*.fits
+*.fits.gz
+*.npy
+*.npz
+*.pt
+*.pth
+*.ckpt
+*.png
+*.jpg
+*.jpeg
+*.csv
+
+# Local reports, docs & scratch files
+PROJECT_PLAN.md
+PROJECT_PROGRESS_REPORT.md
+*.docx
+~$*
+*.pdf
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp

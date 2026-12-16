@@ -1,0 +1,96 @@
+project:
+  name: dark-matter-lensing
+  seed: 42
+
+hardware:
+  num_workers: 0  # bump to 4 on Linux CUDA
+
+paths:
+  bologna_real: data/bologna_kids
+  bologna_mock: data/mock/bologna_kids
+  deeplense_real: data/deeplense
+  deeplense_mock: data/mock/deeplense
+  splits_dir: data/splits
+  outputs_dir: outputs
+
+splits:
+  train_ratio: 0.70
+  val_ratio: 0.15
+  test_ratio: 0.15
+
+mock_data:
+  bologna_samples: 120
+  bologna_image_size: 101
+  deeplense_samples_per_class: 60
+  deeplense_image_size: 64
+
+stage1:
+  name: bologna_kids
+  in_channels: 3
+  image_size: 101
+  num_classes: 2
+  class_names:
+    - non_lens
+    - lens
+  sky_corner_size: 15
+
+stage2:
+  name: deeplense
+  in_channels: 1
+  image_size: 64
+  num_classes: 3
+  class_names:
+    - no_sub
+    - subhalo
+    - vortex
+
+classical_ml:
+  pca_components: 50
+  cv_folds: 5
+  hog:
+    orientations: 9
+    pixels_per_cell_stage1: [16, 16]
+    pixels_per_cell_stage2: [8, 8]
+    cells_per_block: [2, 2]
+  radial_bins: 10
+  svm_grid:
+    C: [0.1, 1.0, 10.0]
+    gamma: ["scale", 0.01, 0.1]
+  rf:
+    n_estimators: 200
+    grid:
+      max_depth: [null, 10, 20]
+      min_samples_split: [2, 5, 10]
+
+cnn:
+  batch_size: 32
+  epochs: 30
+  early_stopping_patience: 7
+  pretrained: false  # enable when using ImageNet weights
+  configs:
+    resnet18:
+      lr: 1.0e-3
+      weight_decay: 1.0e-4
+      dropout: 0.3
+      loss: cross_entropy
+      scheduler: none
+    densenet121:
+      lr: 3.0e-4
+      weight_decay: 1.0e-4
+      dropout: 0.0
+      loss: focal
+      focal_gamma: 2.0
+      scheduler: cosine
+
+cgan:
+  z_dim: 100
+  embed_dim: 32
+  base_channels: 32
+  batch_size: 32
+  epochs: 50
+  lr_g: 2.0e-4
+  lr_d: 2.0e-4
+  betas: [0.5, 0.999]
+  samples_per_class_grid: 6
+  synthetic_samples_per_class: 200
+  fid_sample_count: 60
