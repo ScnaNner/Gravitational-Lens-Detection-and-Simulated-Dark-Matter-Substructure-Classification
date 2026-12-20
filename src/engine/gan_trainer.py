@@ -1,3 +1,5 @@
+"""Conditional DCGAN training loop with EMA generator, per-epoch sample grids, and FID tracking."""
+
 from __future__ import annotations
 
 import copy
@@ -16,7 +18,7 @@ from src.utils.plotting import plot_cgan_sample_grid
 
 
 class CGANTrainer:
-    """Trains the conditional DCGAN on the training split and logs FID."""
+    """Trains a Conditional DCGAN strictly on the Stage 2 70% training split with EMA G."""
 
     def __init__(
         self,
@@ -27,14 +29,21 @@ class CGANTrainer:
         lr_g: float = 2e-4,
         lr_d: float = 2e-4,
         betas: tuple[float, float] = (0.5, 0.999),
+        ema_decay: float = 0.995,
         samples_per_class_grid: int = 6,
-        fid_sample_count: int = 60,
+        fid_sample_count: int = 150,
         pretrained_fid: bool = False,
         checkpoint_name: str = "generator_best.pt",
     ) -> None:
         self.G = generator.to(device)
+        self.G_ema = copy.deepcopy(self.G).to(device)
+        self.G_ema.eval()
+        for p in self.G_ema.parameters():
+            p.requires_grad_(False)
+
         self.D = discriminator.to(device)
         self.device = device
+        self.ema_decay = float(ema_decay)
         self.output_dir = Path(output_dir)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.checkpoint_path = self.output_dir / checkpoint_name
@@ -47,7 +56,6 @@ class CGANTrainer:
         self.fid_sample_count = int(fid_sample_count)
         self.fid_extractor = ResNetFeatureExtractor(pretrained=pretrained_fid).to(device)
 
-        # fixed noise for visual tracking across epochs
         self.fixed_z = torch.randn(
             self.G.num_classes * self.samples_per_class_grid,
             self.G.z_dim,
@@ -59,9 +67,17 @@ class CGANTrainer:
         )
 
     @torch.no_grad()
+    def _update_ema(self) -> None:
+        d = self.ema_decay
+        for p_ema, p in zip(self.G_ema.parameters(), self.G.parameters()):
+            p_ema.data.mul_(d).add_(p.data, alpha=1.0 - d)
+        for b_ema, b in zip(self.G_ema.buffers(), self.G.buffers()):
+            b_ema.data.copy_(b.data)
+
+    @torch.no_grad()
     def _save_epoch_grid(self, epoch: int) -> Path:
-        self.G.eval()
-        fake = self.G(self.fixed_z, self.fixed_labels)
+        self.G_ema.eval()
+        fake = self.G_ema(self.fixed_z, self.fixed_labels)
         fake_01 = ((fake + 1.0) * 0.5).clamp(0.0, 1.0).detach().cpu().numpy()
 
         images_by_class: dict[str, np.ndarray] = {}
@@ -72,20 +88,20 @@ class CGANTrainer:
         grid_path = self.output_dir / f"samples_epoch_{epoch}.png"
         plot_cgan_sample_grid(
             images_by_class=images_by_class,
-            title=f"Stage 2 Conditional DCGAN — Epoch {epoch}",
+            title=f"Stage 2 Conditional DCGAN ({self.G.image_size}x{self.G.image_size} EMA) — Epoch {epoch}",
             save_path=grid_path,
         )
         return grid_path
 
     @torch.no_grad()
     def _evaluate_fid(self, real_pool: torch.Tensor) -> tuple[float, str]:
-        self.G.eval()
+        self.G_ema.eval()
         n = min(self.fid_sample_count, len(real_pool))
         real_subset = real_pool[:n]
 
         z = torch.randn(n, self.G.z_dim, device=self.device)
         labels = torch.arange(n, device=self.device, dtype=torch.long) % self.G.num_classes
-        fake_subset = self.G(z, labels).detach().cpu()
+        fake_subset = self.G_ema(z, labels).detach().cpu()
 
         return compute_fid_score(
             real_images=real_subset,
@@ -95,7 +111,7 @@ class CGANTrainer:
         )
 
     def fit(self, train_loader: DataLoader, epochs: int) -> dict[str, Any]:
-        # sample real images once for FID evaluation
+        """Run adversarial training loop strictly on ``train_loader``."""
         real_chunks: list[torch.Tensor] = []
         for imgs, _ in train_loader:
             real_chunks.append(imgs.detach().cpu())
@@ -105,7 +121,7 @@ class CGANTrainer:
 
         best_fid = float("inf")
         best_epoch = 0
-        best_g_state = copy.deepcopy(self.G.state_dict())
+        best_g_state = copy.deepcopy(self.G_ema.state_dict())
         history: list[dict[str, Any]] = []
         weights_source = self.fid_extractor.weights_source
 
@@ -121,9 +137,9 @@ class CGANTrainer:
                 real_imgs = real_imgs.to(self.device)
                 labels = labels.to(self.device, dtype=torch.long)
 
-                # discriminator step
+                # --- 1. Update Discriminator ---
                 self.opt_D.zero_grad(set_to_none=True)
-                real_targets = torch.full((b,), 0.9, device=self.device)  # label smoothing
+                real_targets = torch.full((b,), 0.9, device=self.device)
                 fake_targets = torch.zeros(b, device=self.device)
 
                 real_logits = self.D(real_imgs, labels)
@@ -138,13 +154,14 @@ class CGANTrainer:
                 loss_d.backward()
                 self.opt_D.step()
 
-                # generator step
+                # --- 2. Update Generator + EMA ---
                 self.opt_G.zero_grad(set_to_none=True)
                 gen_targets = torch.ones(b, device=self.device)
                 gen_logits = self.D(fake_imgs, labels)
                 loss_g = self.criterion(gen_logits, gen_targets)
                 loss_g.backward()
                 self.opt_G.step()
+                self._update_ema()
 
                 d_loss_sum += float(loss_d.item())
                 g_loss_sum += float(loss_g.item())
@@ -172,11 +189,12 @@ class CGANTrainer:
             if fid_score < best_fid:
                 best_fid = fid_score
                 best_epoch = epoch
-                best_g_state = copy.deepcopy(self.G.state_dict())
+                best_g_state = copy.deepcopy(self.G_ema.state_dict())
                 torch.save(
                     {
                         "epoch": best_epoch,
                         "fid": best_fid,
+                        "image_size": self.G.image_size,
                         "z_dim": self.G.z_dim,
                         "num_classes": self.G.num_classes,
                         "embed_dim": self.G.embed_dim,
@@ -186,7 +204,7 @@ class CGANTrainer:
                     self.checkpoint_path,
                 )
 
-        self.G.load_state_dict(best_g_state)
+        self.G_ema.load_state_dict(best_g_state)
         return {
             "best_epoch": best_epoch,
             "best_fid": best_fid,

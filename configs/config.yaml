@@ -1,9 +1,10 @@
+# Central configuration for Automated Gravitational Lens Detection & Dark Matter Classification
 project:
   name: dark-matter-lensing
   seed: 42
 
 hardware:
-  num_workers: 0  # bump to 4 on Linux CUDA
+  num_workers: 0  # Safe default across macOS MPS/CPU; increase (e.g., 4) on Linux CUDA
 
 paths:
   bologna_real: data/bologna_kids
@@ -37,7 +38,8 @@ stage1:
 stage2:
   name: deeplense
   in_channels: 1
-  image_size: 64
+  image_size: 128
+  mock_image_size: 64
   num_classes: 3
   class_names:
     - no_sub
@@ -45,35 +47,40 @@ stage2:
     - vortex
 
 classical_ml:
-  pca_components: 50
+  pca_components: 40
   cv_folds: 5
   hog:
     orientations: 9
     pixels_per_cell_stage1: [16, 16]
-    pixels_per_cell_stage2: [8, 8]
+    pixels_per_cell_stage2: [16, 16]
     cells_per_block: [2, 2]
-  radial_bins: 10
+  radial_bins: 12
   svm_grid:
-    C: [0.1, 1.0, 10.0]
-    gamma: ["scale", 0.01, 0.1]
+    C: [0.1, 1.0, 10.0, 30.0]
+    gamma: ["scale", 0.01, 0.05]
   rf:
     n_estimators: 200
     grid:
-      max_depth: [null, 10, 20]
+      max_depth: [null, 12, 24]
       min_samples_split: [2, 5, 10]
 
 cnn:
   batch_size: 32
   epochs: 30
-  early_stopping_patience: 7
-  pretrained: false  # enable when using ImageNet weights
+  warmup_epochs: 2
+  early_stopping_patience: 10
+  preserve_spatial_stem: true  # Replace early stride-2 maxpool with Identity (4x higher internal resolution)
+  use_tta: true                # Dihedral D4 8-view equivariant Test-Time Augmentation
+  calibrate_binary_threshold: true  # Fit binary decision threshold strictly on validation set
+  pretrained: false            # Pass --pretrained on CLI to load ImageNet weights
   configs:
     resnet18:
-      lr: 1.0e-3
+      lr: 3.0e-4
       weight_decay: 1.0e-4
       dropout: 0.3
       loss: cross_entropy
-      scheduler: none
+      label_smoothing: 0.05
+      scheduler: cosine
     densenet121:
       lr: 3.0e-4
       weight_decay: 1.0e-4
@@ -83,14 +90,17 @@ cnn:
       scheduler: cosine
 
 cgan:
+  image_size: 128
+  mock_image_size: 64
   z_dim: 100
   embed_dim: 32
   base_channels: 32
   batch_size: 32
-  epochs: 50
+  epochs: 40
   lr_g: 2.0e-4
   lr_d: 2.0e-4
   betas: [0.5, 0.999]
+  ema_decay: 0.995
   samples_per_class_grid: 6
-  synthetic_samples_per_class: 200
-  fid_sample_count: 60
+  synthetic_samples_per_class: 500
+  fid_sample_count: 150

@@ -1,3 +1,5 @@
+"""Loss functions: Cross-Entropy (with optional label smoothing) and Multi-Class/Binary Focal Loss."""
+
 from __future__ import annotations
 
 import torch
@@ -6,7 +8,7 @@ import torch.nn.functional as F
 
 
 class FocalLoss(nn.Module):
-    """Multi-class focal loss."""
+    """Multi-class (and 2-logit binary) Focal Loss: ``FL(p_t) = -alpha_t * (1 - p_t)^gamma * log(p_t)``."""
 
     def __init__(
         self,
@@ -52,11 +54,13 @@ class FocalLoss(nn.Module):
 def build_loss(
     loss_name: str = "cross_entropy",
     focal_gamma: float = 2.0,
+    label_smoothing: float = 0.0,
     class_weights: torch.Tensor | None = None,
 ) -> nn.Module:
+    """Factory for standard Cross-Entropy or Focal Loss."""
     key = loss_name.lower().strip()
     if key in ("cross_entropy", "ce"):
-        return nn.CrossEntropyLoss(weight=class_weights)
+        return nn.CrossEntropyLoss(weight=class_weights, label_smoothing=float(label_smoothing))
     if key in ("focal", "focal_loss"):
         return FocalLoss(gamma=focal_gamma, alpha=class_weights)
     raise ValueError(f"Unsupported loss function: '{loss_name}'")

@@ -1,3 +1,5 @@
+"""Generic PyTorch CNN train / validate / test loop with warmup+cosine LR and D4 TTA."""
+
 from __future__ import annotations
 
 import copy
@@ -12,8 +14,45 @@ from torch.utils.data import DataLoader
 from src.utils.metrics import compute_classification_metrics
 
 
+def build_lr_scheduler(
+    optimizer: torch.optim.Optimizer,
+    scheduler_name: str,
+    epochs: int,
+    warmup_epochs: int = 2,
+) -> torch.optim.lr_scheduler.LRScheduler | None:
+    """Build optional linear warmup + CosineAnnealingLR scheduler."""
+    name = str(scheduler_name).lower().strip()
+    if name in ("none", "", "null"):
+        return None
+    if name == "cosine":
+        epochs = max(int(epochs), 1)
+        warmup = max(0, min(int(warmup_epochs), epochs - 1))
+        if warmup == 0:
+            return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
+        warmup_sched = torch.optim.lr_scheduler.LinearLR(
+            optimizer, start_factor=0.2, end_factor=1.0, total_iters=warmup
+        )
+        cosine_sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=max(epochs - warmup, 1), eta_min=1e-6
+        )
+        return torch.optim.lr_scheduler.SequentialLR(
+            optimizer, schedulers=[warmup_sched, cosine_sched], milestones=[warmup]
+        )
+    raise ValueError(f"Unsupported scheduler: '{scheduler_name}'")
+
+
+def _d4_views(images: torch.Tensor) -> list[torch.Tensor]:
+    """Generate all 8 physics-safe Dihedral D4 symmetries of a (B, C, H, W) batch."""
+    views: list[torch.Tensor] = []
+    flipped = torch.flip(images, dims=(-1,))
+    for k in range(4):
+        views.append(images if k == 0 else torch.rot90(images, k=k, dims=(-2, -1)))
+        views.append(flipped if k == 0 else torch.rot90(flipped, k=k, dims=(-2, -1)))
+    return views
+
+
 class CNNTrainer:
-    """Train/val/test loop with early stopping on val ROC-AUC."""
+    """Handles supervised PyTorch CNN training, early stopping on Val ROC-AUC, and D4 TTA eval."""
 
     def __init__(
         self,
@@ -24,7 +63,7 @@ class CNNTrainer:
         num_classes: int,
         class_names: list[str],
         scheduler: torch.optim.lr_scheduler.LRScheduler | None = None,
-        patience: int = 7,
+        patience: int = 10,
         checkpoint_path: str | Path | None = None,
     ) -> None:
         self.model = model.to(device)
@@ -50,6 +89,7 @@ class CNNTrainer:
             logits = self.model(images)
             loss = self.criterion(logits, targets)
             loss.backward()
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=5.0)
             self.optimizer.step()
 
             batch_size = int(targets.size(0))
@@ -59,7 +99,12 @@ class CNNTrainer:
         return total_loss / max(total_samples, 1)
 
     @torch.no_grad()
-    def evaluate(self, loader: DataLoader) -> tuple[float, dict[str, Any], np.ndarray, np.ndarray]:
+    def evaluate(
+        self,
+        loader: DataLoader,
+        use_tta: bool = False,
+        threshold: float | None = None,
+    ) -> tuple[float, dict[str, Any], np.ndarray, np.ndarray]:
         self.model.eval()
         total_loss = 0.0
         total_samples = 0
@@ -70,12 +115,24 @@ class CNNTrainer:
             images = images.to(self.device, non_blocking=(self.device.type == "cuda"))
             targets = targets.to(self.device, dtype=torch.long, non_blocking=(self.device.type == "cuda"))
 
-            logits = self.model(images)
-            loss = self.criterion(logits, targets)
-            probs = torch.softmax(logits, dim=-1)
+            if use_tta:
+                views = _d4_views(images)
+                probs_accum = None
+                loss_accum = 0.0
+                for v in views:
+                    logits = self.model(v)
+                    loss_accum += float(self.criterion(logits, targets).item())
+                    p = torch.softmax(logits, dim=-1)
+                    probs_accum = p if probs_accum is None else probs_accum + p
+                probs = probs_accum / float(len(views))
+                loss_val = loss_accum / float(len(views))
+            else:
+                logits = self.model(images)
+                loss_val = float(self.criterion(logits, targets).item())
+                probs = torch.softmax(logits, dim=-1)
 
             batch_size = int(targets.size(0))
-            total_loss += float(loss.item()) * batch_size
+            total_loss += loss_val * batch_size
             total_samples += batch_size
 
             all_targets.append(targets.detach().cpu().numpy())
@@ -89,6 +146,7 @@ class CNNTrainer:
             y_prob=y_prob,
             num_classes=self.num_classes,
             class_names=self.class_names,
+            threshold=threshold,
         )
         return avg_loss, metrics, y_true, y_prob
 
@@ -98,6 +156,7 @@ class CNNTrainer:
         val_loader: DataLoader,
         epochs: int,
     ) -> dict[str, Any]:
+        """Train for up to ``epochs`` with early stopping on validation ROC-AUC."""
         best_score = -float("inf")
         best_epoch = 0
         best_state = copy.deepcopy(self.model.state_dict())
@@ -107,7 +166,7 @@ class CNNTrainer:
 
         for epoch in range(1, int(epochs) + 1):
             train_loss = self._train_one_epoch(train_loader)
-            val_loss, val_metrics, _, _ = self.evaluate(val_loader)
+            val_loss, val_metrics, _, _ = self.evaluate(val_loader, use_tta=False)
 
             if self.scheduler is not None:
                 self.scheduler.step()
@@ -130,7 +189,7 @@ class CNNTrainer:
             print(
                 f"  Epoch {epoch:03d}/{epochs:03d} | train_loss={train_loss:.4f} | "
                 f"val_loss={val_loss:.4f} | val_roc_auc={val_metrics['roc_auc']:.4f} | "
-                f"val_f1={val_metrics['macro_f1']:.4f}"
+                f"val_f1={val_metrics['macro_f1']:.4f} | lr={self.optimizer.param_groups[0]['lr']:.2e}"
             )
 
             if monitor_score > best_score:

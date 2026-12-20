@@ -101,6 +101,17 @@ def test_tabular_pipeline_fits_only_on_train() -> None:
     assert np.array_equal(pipe.scaler_.mean_, mean_before)
     assert np.array_equal(pipe.pca_.components_, components_before)
 
+    # Also verify structured (HOG + Physical) mode fits strictly on train
+    P_train = rng.normal(loc=0.0, scale=1.0, size=(80, 30)).astype(np.float32)
+    P_test_extreme = rng.normal(loc=999.0, scale=20.0, size=(20, 30)).astype(np.float32)
+    pipe_s = TabularFeaturePipeline(n_components=40, random_state=42)
+    Zs_train = pipe_s.fit_transform(X_train, X_phys_train=P_train)
+    assert Zs_train.shape == (80, 70)
+    p_mean_before = pipe_s.phys_scaler_.mean_.copy()
+    Zs_test = pipe_s.transform(X_test_extreme, X_phys=P_test_extreme)
+    assert Zs_test.shape == (20, 70)
+    assert np.array_equal(pipe_s.phys_scaler_.mean_, p_mean_before)
+
 
 def test_cgan_augmentation_touches_only_train_split(tmp_path: Path) -> None:
     import numpy as np

@@ -29,11 +29,33 @@ def compute_tpr_at_fpr(y_true: np.ndarray, y_score: np.ndarray, target_fpr: floa
     return float(np.interp(target_fpr, fpr, tpr))
 
 
+def find_optimal_binary_threshold(
+    y_true: np.ndarray,
+    y_prob: np.ndarray,
+    grid_size: int = 81,
+) -> float:
+    """Select the binary decision threshold maximizing Macro F1 strictly on validation data."""
+    y_true = np.asarray(y_true, dtype=np.int64)
+    y_prob = np.asarray(y_prob, dtype=np.float64)
+    pos_scores = y_prob[:, 1] if y_prob.ndim == 2 else y_prob
+
+    best_thr = 0.5
+    best_f1 = -1.0
+    for thr in np.linspace(0.15, 0.85, grid_size):
+        preds = (pos_scores >= thr).astype(np.int64)
+        score = float(f1_score(y_true, preds, average="macro", zero_division=0))
+        if score > best_f1 or (np.isclose(score, best_f1) and abs(thr - 0.5) < abs(best_thr - 0.5)):
+            best_f1 = score
+            best_thr = float(thr)
+    return best_thr
+
+
 def compute_classification_metrics(
     y_true: np.ndarray,
     y_prob: np.ndarray,
     num_classes: int,
     class_names: list[str] | None = None,
+    threshold: float | None = None,
 ) -> dict[str, Any]:
     y_true = np.asarray(y_true, dtype=np.int64)
     y_prob = np.asarray(y_prob, dtype=np.float64)
@@ -42,7 +64,10 @@ def compute_classification_metrics(
         pos_prob = np.clip(y_prob, 0.0, 1.0)
         y_prob = np.stack([1.0 - pos_prob, pos_prob], axis=1)
 
-    y_pred = np.argmax(y_prob, axis=1)
+    if num_classes == 2 and threshold is not None:
+        y_pred = (y_prob[:, 1] >= float(threshold)).astype(np.int64)
+    else:
+        y_pred = np.argmax(y_prob, axis=1)
     labels_range = list(range(num_classes))
     cm = confusion_matrix(y_true, y_pred, labels=labels_range)
 

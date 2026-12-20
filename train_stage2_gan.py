@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train Stage 2 Conditional DCGAN on the DeepLense training split."""
+"""CLI entry point for Stage 2 Conditional DCGAN training on the DeepLense 70% train split."""
 
 from __future__ import annotations
 
@@ -55,14 +55,15 @@ def main() -> None:
 
     stage_cfg = cfg["stage2"]
     gan_cfg = cfg["cgan"]
+    image_size = int(gan_cfg["mock_image_size"] if args.mock_data else gan_cfg["image_size"])
     epochs = int(args.epochs if args.epochs is not None else gan_cfg["epochs"])
     batch_size = int(args.batch_size if args.batch_size is not None else gan_cfg["batch_size"])
 
-    # train split only, scaled to [-1, 1] for Tanh output
+    # STRICT ZERO-LEAKAGE: Only load the 70% training split (for_gan=True -> [-1, 1])
     train_ds = DeepLenseNPYDataset(
         data_dir,
         records=split_payload["splits"]["train"],
-        target_size=int(stage_cfg["image_size"]),
+        target_size=image_size,
         for_gan=True,
         transform=get_d4_transforms(train=True),
     )
@@ -75,10 +76,11 @@ def main() -> None:
         embed_dim=int(gan_cfg["embed_dim"]),
         base_channels=int(gan_cfg["base_channels"]),
         out_channels=int(stage_cfg["in_channels"]),
+        image_size=image_size,
     )
     discriminator = ConditionalDiscriminator(
         num_classes=int(stage_cfg["num_classes"]),
-        image_size=int(stage_cfg["image_size"]),
+        image_size=image_size,
         in_channels=int(stage_cfg["in_channels"]),
         base_channels=int(gan_cfg["base_channels"]),
         embed_dim=int(gan_cfg["embed_dim"]),
@@ -89,7 +91,7 @@ def main() -> None:
     ckpt_name = f"generator{suffix}_best.pt"
 
     print(
-        f"[Stage 2 cGAN | {data_mode} | device={device}] "
+        f"[Stage 2 cGAN | {data_mode} | {image_size}x{image_size} EMA | device={device}] "
         f"Training strictly on {len(train_ds)} train-split cutouts for {epochs} epochs..."
     )
     trainer = CGANTrainer(
@@ -100,6 +102,7 @@ def main() -> None:
         lr_g=float(gan_cfg["lr_g"]),
         lr_d=float(gan_cfg["lr_d"]),
         betas=(float(gan_cfg["betas"][0]), float(gan_cfg["betas"][1])),
+        ema_decay=float(gan_cfg.get("ema_decay", 0.995)),
         samples_per_class_grid=int(gan_cfg["samples_per_class_grid"]),
         fid_sample_count=int(gan_cfg["fid_sample_count"]),
         pretrained_fid=bool(args.pretrained_fid),
@@ -110,6 +113,8 @@ def main() -> None:
     fid_log = {
         "stage": 2,
         "model": "conditional_dcgan",
+        "image_size": image_size,
+        "ema_decay": float(gan_cfg.get("ema_decay", 0.995)),
         "data_mode": data_mode,
         "train_samples_used": len(train_ds),
         "val_or_test_samples_used": 0,

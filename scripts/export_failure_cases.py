@@ -204,7 +204,7 @@ def main() -> None:
         s2_test_ds = DeepLenseNPYDataset(
             s2_dir,
             records=s2_splits["splits"]["test"],
-            target_size=int(cfg["stage2"]["image_size"]),
+            target_size=int(cfg["stage2"]["mock_image_size"] if args.data_mode == "mock" else cfg["stage2"]["image_size"]),
             for_gan=False,
         )
         summary["stages"]["stage2"] = _analyze_stage(

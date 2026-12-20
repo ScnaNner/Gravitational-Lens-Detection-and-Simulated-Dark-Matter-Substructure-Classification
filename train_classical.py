@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Train RBF SVM and Random Forest baselines for Stage 1 or Stage 2."""
+"""CLI entry point for Classical ML baselines (RBF SVM & Random Forest) on Stage 1 or Stage 2."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ if str(REPO_ROOT) not in sys.path:
 from src.datasets.bologna_fits import BolognaFITSDataset
 from src.datasets.deeplense_npy import DeepLenseNPYDataset
 from src.datasets.splits import load_or_create_bologna_splits, load_or_create_deeplense_splits
-from src.features.tabular_extractor import TabularFeaturePipeline, extract_dataset_raw_features
+from src.features.tabular_extractor import TabularFeaturePipeline, extract_dataset_structured_features
 from src.models.classical_ml import train_random_forest, train_rbf_svm
 from src.utils.config import load_config, resolve_path
 from src.utils.metrics import compute_classification_metrics
@@ -60,12 +60,12 @@ def _build_stage_datasets(stage: int, cfg: dict[str, Any], mock_data: bool):
             test_ratio=float(ratios["test_ratio"]),
             seed=seed,
         )
-        img_size = int(cfg["stage2"]["image_size"])
+        img_size = int(cfg["stage2"]["mock_image_size"] if mock_data else cfg["stage2"]["image_size"])
         train_ds = DeepLenseNPYDataset(data_dir, records=split_payload["splits"]["train"], target_size=img_size, for_gan=False)
         val_ds = DeepLenseNPYDataset(data_dir, records=split_payload["splits"]["val"], target_size=img_size, for_gan=False)
         test_ds = DeepLenseNPYDataset(data_dir, records=split_payload["splits"]["test"], target_size=img_size, for_gan=False)
         stage_meta = cfg["stage2"]
-        ppc = tuple(cfg["classical_ml"]["hog"]["pixels_per_cell_stage2"])
+        ppc = (8, 8) if mock_data else tuple(cfg["classical_ml"]["hog"]["pixels_per_cell_stage2"])
     else:
         raise ValueError(f"Unsupported stage: {stage}. Expected 1 or 2.")
 
@@ -74,7 +74,7 @@ def _build_stage_datasets(stage: int, cfg: dict[str, Any], mock_data: bool):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train and evaluate Classical ML baselines (SVM & Random Forest).")
-    parser.add_argument("--stage", type=int, required=True, choices=[1, 2], help="Pipeline stage: 1 (Bologna) or 2 (DeepLense).")
+    parser.add_argument("--stage", type=int, required=True, choices=[1, 2], help="Pipeline stage: 1 or 2.")
     parser.add_argument("--config", type=str, default="configs/config.yaml", help="Path to YAML config.")
     parser.add_argument("--mock-data", action="store_true", help="Run on synthetic mock datasets.")
     args = parser.parse_args()
@@ -97,23 +97,23 @@ def main() -> None:
         "radial_bins": int(cfg["classical_ml"]["radial_bins"]),
     }
 
-    print(f"[Stage {args.stage} | {data_mode}] Extracting HOG + radial + color features...")
-    X_train_raw, y_train = extract_dataset_raw_features(train_ds, **extract_kwargs)
-    X_val_raw, y_val = extract_dataset_raw_features(val_ds, **extract_kwargs)
-    X_test_raw, y_test = extract_dataset_raw_features(test_ds, **extract_kwargs)
+    print(f"[Stage {args.stage} | {data_mode}] Extracting HOG + azimuthal Fourier + radial + color features...")
+    X_hog_tr, X_phys_tr, y_train = extract_dataset_structured_features(train_ds, **extract_kwargs)
+    X_hog_va, X_phys_va, y_val = extract_dataset_structured_features(val_ds, **extract_kwargs)
+    X_hog_te, X_phys_te, y_test = extract_dataset_structured_features(test_ds, **extract_kwargs)
 
-    # fit scaler and PCA on train split only
+    # Zero-Leakage: Fit StandardScaler + PCA(40) on HOG + StandardScaler on physical stats strictly on train
     pipeline = TabularFeaturePipeline(
         n_components=int(cfg["classical_ml"]["pca_components"]),
         random_state=seed,
     )
-    X_train = pipeline.fit_transform(X_train_raw)
-    X_val = pipeline.transform(X_val_raw)
-    X_test = pipeline.transform(X_test_raw)
+    X_train = pipeline.fit_transform(X_hog_tr, X_phys_train=X_phys_tr)
+    X_val = pipeline.transform(X_hog_va, X_phys=X_phys_va)
+    X_test = pipeline.transform(X_hog_te, X_phys=X_phys_te)
     print(
         f"[Stage {args.stage} | {data_mode}] Feature matrix shapes: "
-        f"raw={X_train_raw.shape[1]} -> PCA={X_train.shape[1]} "
-        f"(train={len(y_train)}, val={len(y_val)}, test={len(y_test)})"
+        f"HOG={X_hog_tr.shape[1]}->PCA({pipeline.pca_.n_components_}) + Phys={X_phys_tr.shape[1]} "
+        f"=> Total={X_train.shape[1]} (train={len(y_train)}, val={len(y_val)}, test={len(y_test)})"
     )
 
     out_dir = resolve_path(cfg["paths"]["outputs_dir"]) / "classical"
@@ -165,7 +165,9 @@ def main() -> None:
             "model_family": "classical_ml",
             "augmented": False,
             "data_mode": data_mode,
-            "pca_components": int(X_train.shape[1]),
+            "pca_components": int(pipeline.pca_.n_components_),
+            "physical_features": int(X_phys_tr.shape[1]),
+            "total_features": int(X_train.shape[1]),
             "cv": cv_info,
             "val_metrics": val_metrics,
             "test_metrics": test_metrics,
@@ -188,7 +190,8 @@ def main() -> None:
 
         print(
             f"[Stage {args.stage} | {display_name}] Test ROC-AUC={test_metrics['roc_auc']:.4f} | "
-            f"PR-AUC={test_metrics['pr_auc']:.4f} | Macro-F1={test_metrics['macro_f1']:.4f}"
+            f"PR-AUC={test_metrics['pr_auc']:.4f} | Macro-F1={test_metrics['macro_f1']:.4f} | "
+            f"Acc={test_metrics['accuracy']:.4f}"
             + (
                 f" | TPR@1%FPR={test_metrics['tpr_at_1pct_fpr']:.4f}"
                 if test_metrics["tpr_at_1pct_fpr"] is not None

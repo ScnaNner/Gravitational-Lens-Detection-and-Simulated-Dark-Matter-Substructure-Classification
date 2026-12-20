@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export synthetic DeepLense .npy images from a trained cGAN."""
+"""Export class-conditioned synthetic DeepLense .npy cutouts from a trained Conditional DCGAN."""
 
 from __future__ import annotations
 
@@ -54,37 +54,43 @@ def main() -> None:
         )
 
     ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
+    image_size = int(ckpt.get("image_size", 64))
     generator = ConditionalGenerator(
         z_dim=int(ckpt["z_dim"]),
         num_classes=int(ckpt["num_classes"]),
         embed_dim=int(ckpt["embed_dim"]),
         base_channels=int(ckpt["base_channels"]),
         out_channels=1,
+        image_size=image_size,
     ).to(device)
     generator.load_state_dict(ckpt["generator_state_dict"])
     generator.eval()
 
     total_written = 0
+    batch_size = 64
     with torch.no_grad():
         for cls_idx, cls_name in enumerate(DEEPLENSE_CLASSES[: generator.num_classes]):
             cls_dir = out_dir / cls_name
             cls_dir.mkdir(parents=True, exist_ok=True)
-            # remove old files before writing new batch
             for stale in cls_dir.glob("*.npy"):
                 stale.unlink()
 
-            z = torch.randn(samples_per_class, generator.z_dim, device=device)
-            labels = torch.full((samples_per_class,), cls_idx, device=device, dtype=torch.long)
-            fake_tanh = generator(z, labels)
-            fake_01 = ((fake_tanh + 1.0) * 0.5).clamp(0.0, 1.0).detach().cpu().numpy()
+            written_cls = 0
+            while written_cls < samples_per_class:
+                cur_b = min(batch_size, samples_per_class - written_cls)
+                z = torch.randn(cur_b, generator.z_dim, device=device)
+                labels = torch.full((cur_b,), cls_idx, device=device, dtype=torch.long)
+                fake_tanh = generator(z, labels)
+                fake_01 = ((fake_tanh + 1.0) * 0.5).clamp(0.0, 1.0).detach().cpu().numpy()
 
-            for i in range(samples_per_class):
-                arr = fake_01[i, 0].astype(np.float32)
-                np.save(cls_dir / f"syn_{cls_name}_{i:05d}.npy", arr)
-                total_written += 1
+                for i in range(cur_b):
+                    arr = fake_01[i, 0].astype(np.float32)
+                    np.save(cls_dir / f"syn_{cls_name}_{written_cls:05d}.npy", arr)
+                    written_cls += 1
+                    total_written += 1
 
     print(
-        f"[cGAN Export] Generated {total_written} synthetic .npy cutouts "
+        f"[cGAN Export] Generated {total_written} synthetic {image_size}x{image_size} .npy cutouts "
         f"({samples_per_class}/class across {DEEPLENSE_CLASSES}) -> {out_dir}"
     )
 
